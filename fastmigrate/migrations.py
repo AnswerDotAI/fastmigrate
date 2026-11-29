@@ -8,14 +8,10 @@ def recreate_table(
 ) -> None:
     """Update a table by recreating it and copying existing data.
 
-    For updates which cannot be achieved with `Table.transform()`,
-    this helper implements the "other kinds of table schema changes"
-    pattern dictated in Sec 7 of
+    For updates which cannot be achieved with `Table.transform()`, this helper implements the "other kinds of table schema changes" pattern dictated in Sec 7 of
     https://sqlite.org/lang_altertable.html.
 
-    `new_column_defs` must be a comma-separated list of COLUMN-DEFs
-    (and optionally TABLE-CONTSTRAINTs), containing at least all the
-    columns appearing in `table.columns`.
+    `new_column_defs` must be a comma-separated list of COLUMN-DEFs (and optionally TABLE-CONTSTRAINTs), containing at least all the columns appearing in `table.columns`.
 
     For details: https://sqlite.org/syntax/column-def.html and
     https://sqlite.org/syntax/table-constraint.html

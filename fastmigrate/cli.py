@@ -1,7 +1,6 @@
 """Command-line interface for fastmigrate.
 
-This module intentionally avoids any non-stdlib CLI frameworks so fastmigrate
-can run in minimal environments.
+This module intentionally avoids any non-stdlib CLI frameworks so fastmigrate can run in minimal environments.
 """
 
 import argparse
@@ -28,17 +27,11 @@ def _get_config(
 
     CLI args > config file > default values.
 
-    This function's arguments are values for db and migrations, which
-    are either from the CLI or else are the default values to use when
-    no value is supplied at the CLI nor by a config file.
+    This function's arguments are values for db and migrations, which are either from the CLI or else are the default values to use when no value is supplied at the CLI nor by a config file.
 
-    If a config file exists, and the argument values are the default
-    values, then we _assume_ the argument values come from the
-    defaults, and then the config file values are used.
+    If a config file exists, and the argument values are the default values, then we _assume_ the argument values come from the defaults, and then the config file values are used.
 
-    (Consequently, there is no way for the user to explicitly specify
-    a value which is equal to the default value, and to have that take
-    precedence over a conflicting value in the config file!)
+    (Consequently, there is no way for the user to explicitly specify a value which is equal to the default value, and to have that take precedence over a conflicting value in the config file!)
     """
     if config_path.exists():
         cfg = configparser.ConfigParser()
@@ -60,8 +53,7 @@ def backup_db(
 ) -> None:
     """Create a backup of the SQLite database.
 
-    Note: command line arguments take precedence over values from a
-    config file, unless they are equal to default values.
+    Note: command line arguments take precedence over values from a config file, unless they are equal to default values.
     """
     parser = argparse.ArgumentParser(prog="fastmigrate_backup_db", description=backup_db.__doc__)
     parser.add_argument("--db", default=db, type=Path)
@@ -78,8 +70,7 @@ def check_version(
 ) -> None:
     """Show the version of fastmigrate and the SQLite database.
 
-    Note: command line arguments take precedence over values from a
-    config file, unless they are equal to default values.
+    Note: command line arguments take precedence over values from a config file, unless they are equal to default values.
     """
     parser = argparse.ArgumentParser(prog="fastmigrate_check_version", description=check_version.__doc__)
     parser.add_argument("--db", default=db, type=Path)
@@ -107,8 +98,7 @@ def create_db(
 
     Existing databases will never be modified.
 
-    Note: command line arguments take precedence over values from a
-    config file, unless they are equal to default values.
+    Note: command line arguments take precedence over values from a config file, unless they are equal to default values.
     """
     parser = argparse.ArgumentParser(prog="fastmigrate_create_db", description=create_db.__doc__)
     parser.add_argument("--db", default=db, type=Path)
@@ -144,8 +134,7 @@ def enroll_db(
 ) -> None:
     """Enroll an existing SQLite database for versioning, and generate a draft initial migration.
 
-    Note: command line arguments take precedence over values from a
-    config file, unless they are equal to default values.
+    Note: command line arguments take precedence over values from a config file, unless they are equal to default values.
     """
     parser = argparse.ArgumentParser(prog="fastmigrate_enroll_db", description=enroll_db.__doc__)
     parser.add_argument("--db", default=db, type=Path)
@@ -176,8 +165,7 @@ def run_migrations(
 ) -> None:
     """Run SQLite database migrations.
 
-    Note: command line arguments take precedence over values from a
-    config file, unless they are equal to default values.
+    Note: command line arguments take precedence over values from a config file, unless they are equal to default values.
     """
     parser = argparse.ArgumentParser(prog="fastmigrate_run_migrations", description=run_migrations.__doc__)
     parser.add_argument("--db", default=db, type=Path)

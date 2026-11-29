@@ -1,12 +1,8 @@
 """Core functionality for fastmigrate.
 
-fastmigrate is SQLite-first by default. However, if a ``config.py`` file is
-present at the root of a migrations directory, :func:`run_migrations` will use
-it as a backend adapter to run migrations against *any* database.
+fastmigrate is SQLite-first by default. However, if a ``config.py`` file is present at the root of a migrations directory, :func:`run_migrations` will use it as a backend adapter to run migrations against *any* database.
 
-The adapter API is intentionally tiny and does not assume DB-API, SQLAlchemy,
-asyncpg, etc. Each adapter hook may be sync or async; if any hook returns an
-awaitable, fastmigrate will automatically await it.
+The adapter API is intentionally tiny and does not assume DB-API, SQLAlchemy, asyncpg, etc. Each adapter hook may be sync or async; if any hook returns an awaitable, fastmigrate will automatically await it.
 """
 
 import asyncio
@@ -102,8 +98,7 @@ async def _maybe_await(value: Any) -> Any:
 def _run_async_blocking(coro: Awaitable[Any]) -> Any:
     """Run an async coroutine from sync code.
 
-    If we're already inside an event loop, run the coroutine in a dedicated
-    thread to avoid "asyncio.run() cannot be called from a running event loop".
+    If we're already inside an event loop, run the coroutine in a dedicated thread to avoid "asyncio.run() cannot be called from a running event loop".
     """
     try: asyncio.get_running_loop()
     except RuntimeError: return asyncio.run(coro)
@@ -124,8 +119,7 @@ def _run_async_blocking(coro: Awaitable[Any]) -> Any:
 def create_db(db_path:Path) -> int:
     """Creates a versioned db, or ensures the existing db is versioned.
 
-    If no db exists, creates an EMPTY db with version 0. (This is ready
-    to be initalized by migration script with version 1.)
+    If no db exists, creates an EMPTY db with version 0. (This is ready to be initalized by migration script with version 1.)
 
     If a db exists, which already has a version, does nothing.
 
@@ -149,13 +143,9 @@ def ensure_versioned_db(db_path:Path) -> int:
 def _ensure_meta_table(db_path: Path) -> None:
     """Create the _meta table if it doesn't exist, with a single row constraint.
 
-    Uses a single-row pattern with a PRIMARY KEY on a constant value (1).
-    This ensures we can only have one row in the table.
+    Uses a single-row pattern with a PRIMARY KEY on a constant value (1). This ensures we can only have one row in the table.
 
-    WARNING: users should call this directly only if preparing a
-    versioned db manually, for instance, for testing or for enrolling
-    a non-version db after verifying its values and schema are what
-    would be produced by migration scripts.
+    WARNING: users should call this directly only if preparing a versioned db manually, for instance, for testing or for enrolling a non-version db after verifying its values and schema are what would be produced by migration scripts.
 
     Args:
         db_path: Path to the SQLite database
@@ -229,8 +219,7 @@ def get_db_version(db_path: Path) -> int:
 def _set_db_version(db_path: Path, version: int) -> None:
     """Set the database version.
 
-    Uses an UPSERT pattern (INSERT OR REPLACE) to ensure we always set the
-    version for id=1, even if the row doesn't exist yet.
+    Uses an UPSERT pattern (INSERT OR REPLACE) to ensure we always set the version for id=1, even if the row doesn't exist yet.
 
     Args:
         db_path: Path to the SQLite database
@@ -320,8 +309,7 @@ def execute_python_script(db: Any, script_path: Path) -> bool:
 
     The script is invoked as: ``python <script_path> <db>``.
 
-    ``db`` is passed through ``str(db)`` and may be a filesystem path, DSN,
-    or any other identifier.
+    ``db`` is passed through ``str(db)`` and may be a filesystem path, DSN, or any other identifier.
     """
     db_arg = str(db)
     script_path = Path(script_path)
@@ -340,8 +328,7 @@ def execute_shell_script(db: Any, script_path: Path) -> bool:
 
     The script is invoked as: ``sh <script_path> <db>``.
 
-    ``db`` is passed through ``str(db)`` and may be a filesystem path, DSN,
-    or any other identifier.
+    ``db`` is passed through ``str(db)`` and may be a filesystem path, DSN, or any other identifier.
     """
     db_arg = str(db)
     script_path = Path(script_path)
@@ -358,8 +345,7 @@ def execute_shell_script(db: Any, script_path: Path) -> bool:
 def create_db_backup(db_path: Path) -> Path | None:
     """Create a backup of the db, or returns None on failure.
 
-    Uses the '.backup' SQLite command which ensures a consistent backup even if the
-    database is in the middle of a transaction.
+    Uses the '.backup' SQLite command which ensures a consistent backup even if the database is in the middle of a transaction.
 
     Args:
         db_path: Path to the SQLite database file
@@ -425,8 +411,7 @@ def execute_migration_script(db_path: Path, script_path: Path) -> bool:
 async def _run_migrations_with_backend_async( db: Any, migrations_dir: Path, backend: _UserBackend, verbose: bool = False,) -> bool:
     """Run migrations using a user-provided backend adapter.
 
-    This supports both sync and async hooks. All hooks are executed within a
-    single event loop to support async DB drivers that are loop-bound.
+    This supports both sync and async hooks. All hooks are executed within a single event loop to support async DB drivers that are loop-bound.
     """
 
     migrations_dir = Path(migrations_dir)
@@ -498,8 +483,7 @@ async def _run_migrations_with_backend_async( db: Any, migrations_dir: Path, bac
 async def arun_migrations( db_path: Any, migrations_dir: Path, verbose: bool = False,) -> bool:
     """Awaitable form of ``run_migrations`` for async applications.
 
-    A custom backend's hooks run on the calling event loop. The SQLite path
-    runs ``run_migrations`` in a worker thread.
+    A custom backend's hooks run on the calling event loop. The SQLite path runs ``run_migrations`` in a worker thread.
 
     Returns True if all migrations succeed, False otherwise.
     """
@@ -515,9 +499,7 @@ def run_migrations( db_path: Any, migrations_dir: Path, verbose: bool = False,) 
 
     By default, fastmigrate operates on SQLite database files.
 
-    If a ``config.py`` file exists in the root of ``migrations_dir``,
-    fastmigrate will instead use that file as a backend adapter and will not
-    assume the database is SQLite or that ``db_path`` is a filesystem path.
+    If a ``config.py`` file exists in the root of ``migrations_dir``, fastmigrate will instead use that file as a backend adapter and will not assume the database is SQLite or that ``db_path`` is a filesystem path.
 
     Args:
         db_path: Database identifier (typically a SQLite db file path). If
@@ -600,8 +582,7 @@ https://answerdotai.github.io/fastmigrate/enrolling.html""",file=stderr)
 def get_db_schema(db_path: Path) -> str:
     """Get the SQL schema of a SQLite database file.
 
-    This function retrieves the CREATE statements for all tables,
-    indices, triggers, and views in the database.
+    This function retrieves the CREATE statements for all tables, indices, triggers, and views in the database.
 
     Args:
         db_path: Path to the SQLite database file
