@@ -47,3 +47,15 @@ packages = ["fastmigrate"]
 
 [tool.setuptools.dynamic]
 version = { attr = "fastmigrate.__version__" }
+
+[tool.fastship]
+math = "dollars"
+title = "FastMigrate"
+site-url = "https://AnswerDotAI.github.io/fastmigrate"
+description = "Simple, fast database migrations for Python"
+ship-path = "docsrc"
+
+[[tool.fastship.tools]]
+icon = "github"
+href = "https://github.com/AnswerDotAI/fastmigrate"
+label = "GitHub"

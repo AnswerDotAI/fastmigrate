@@ -43,7 +43,7 @@ This will create a db if needed. Then, fastmigrate will detect every validly-nam
 
 This will guarantee that all subsequent code will encounter a database at the schema version defined by your highest-numbered migration script. So when you deploy updates to your app, those updates should include any new migration scripts along with modifications to code, which should now expect the new db schema.
 
-If you get the idea and are just looking for a reminder about a reasonable workflow for safely adding a new migration please see this note on [safely adding migrations](./docsrc/adding_migrations.qmd)
+If you get the idea and are just looking for a reminder about a reasonable workflow for safely adding a new migration please see this note on [safely adding migrations](./adding_migrations.md)
 
 ## Key concepts:
 
@@ -177,7 +177,7 @@ FastMigrate needs to manage database versioning in order to run migrations.
 
 So if you already have a database which was created outside of fastmigrate, then you need to enroll it.
 
-Please see the dedicated note on [enrolling an existing db](./docsrc/enrolling.qmd).
+Please see the dedicated note on [enrolling an existing db](./enrolling.md).
 
 ## Miscellaneous Considerations
 
