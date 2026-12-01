@@ -19,19 +19,13 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v7
 
-    - name: Install uv with caching and set the python version
-      uses: astral-sh/setup-uv@v10.0.1
+    - name: Set up Python and uv
+      uses: AnswerDotAI/workflows/setup-uv@master
       with:
-        version: "0.6.14" # Pin for reproducibility
         python-version: ${{ matrix.python-version }}
-        enable-cache: true
-        cache-dependency-glob: "pyproject.toml"
 
     - name: Install fastmigrate dependencies
-      run: uv sync --all-extras --dev
+      run: uv pip install --system -e '.[dev]'
 
     - name: Run tests
-      run: uv run pytest tests
-      
-    - name: Minimize uv cache
-      run: uv cache prune --ci
+      run: pytest tests
