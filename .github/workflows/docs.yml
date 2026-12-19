@@ -22,4 +22,3 @@ jobs:
       uses: AnswerDotAI/workflows/ship-docs@master
       with:
         path: docsrc
-        install: ''
