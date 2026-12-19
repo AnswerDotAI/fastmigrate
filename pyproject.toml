@@ -4,7 +4,6 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastmigrate"
-dynamic = ["version"]
 description = "Structured migration of data in SQLite databases"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,6 +11,7 @@ license = "Apache-2.0"
 dependencies = [
     "apswutils>=0.0.2",
 ]
+version = "0.5.4"
 
 [project.optional-dependencies]
 dev = [
@@ -44,9 +44,6 @@ disallow_incomplete_defs = true
 
 [tool.setuptools]
 packages = ["fastmigrate"]
-
-[tool.setuptools.dynamic]
-version = { attr = "fastmigrate.__version__" }
 
 [tool.fastship]
 math = "dollars"
