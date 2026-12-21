@@ -84,22 +84,24 @@ def test_external_script_failure(migration_project, extension, failure):
 
 def test_enrollment_backup_and_config_precedence(tmp_path):
     db, migrations, config = tmp_path/'existing.db', tmp_path/'migrations', tmp_path/'config.ini'
-    query(db, 'CREATE TABLE events (value TEXT)')
-    query(db, "INSERT INTO events VALUES ('original')")
-    write_migrations(migrations, {'0002-update.sql': "UPDATE events SET value='updated';"})
+    query(db, "CREATE TABLE sqliteEvents (value TEXT DEFAULT 'CREATE TABLE')")
+    query(db, "INSERT INTO sqliteEvents VALUES ('original')")
+    write_migrations(migrations, {'0002-update.sql': "UPDATE sqliteEvents SET value='updated';"})
     with pytest.raises(sqlite3.Error): create_db(db)
     assert not run_migrations(db, migrations)
-    assert query(db, 'SELECT value FROM events') == [('original',)]
+    assert query(db, 'SELECT value FROM sqliteEvents') == [('original',)]
     assert query(db, "SELECT name FROM sqlite_master WHERE name='_meta'") == []
 
     config.write_text(f'[paths]\ndb={db}\nmigrations={migrations}\n')
     result = cli('enroll_db', '--config_path', config)
     assert result.returncode == 0, result.stderr
     assert get_db_version(db) == 1
-    assert query(db, 'SELECT value FROM events') == [('original',)]
+    assert query(db, 'SELECT value FROM sqliteEvents') == [('original',)]
     other_db, other_migrations = tmp_path/'other.db', tmp_path/'other_migrations'
     create_db(other_db)
     query(other_db, (migrations/'0001-initialize.sql').read_text())
+    query(other_db, 'INSERT INTO sqliteEvents DEFAULT VALUES')
+    assert query(other_db, 'SELECT value FROM sqliteEvents') == [('CREATE TABLE',)]
     assert cli('backup_db', '--config_path', config).returncode == 0
     backup, = tmp_path.glob('existing.db.*.backup')
 
@@ -110,9 +112,9 @@ def test_enrollment_backup_and_config_precedence(tmp_path):
     assert result.returncode == 0, result.stderr
     assert get_db_version(db) == 2
     assert get_db_version(other_db) == 0
-    assert query(db, 'SELECT value FROM events') == [('updated',)]
+    assert query(db, 'SELECT value FROM sqliteEvents') == [('updated',)]
     assert get_db_version(backup) == 1
-    assert query(backup, 'SELECT value FROM events') == [('original',)]
+    assert query(backup, 'SELECT value FROM sqliteEvents') == [('original',)]
     assert cli('enroll_db', '--db', db, '--migrations', migrations).returncode != 0
     assert get_db_version(db) == 2
 
