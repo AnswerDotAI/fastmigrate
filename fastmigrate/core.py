@@ -9,14 +9,14 @@ Database helpers raise `FileNotFoundError` when a SQLite file is missing and `sq
 # - order: 1
 # - title: Core migration API
 
-import asyncio, hashlib, importlib.util, inspect, logging, os, re, sqlite3, subprocess, sys, threading, warnings
-from dataclasses import dataclass
+import asyncio, hashlib, importlib.util, inspect, logging, re, sqlite3, subprocess, sys, warnings
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
-from io import StringIO
 from pathlib import Path
 from sys import stderr
 from types import ModuleType
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Coroutine, Iterator, Dict, Optional
 
 __all__ = [
     "run_migrations", "arun_migrations", "setup_logging",
@@ -45,24 +45,19 @@ def run_migrations(
     In default SQLite mode, `db_path` must already exist and be versioned (via `create_db` or `fastmigrate_enroll_db`). When `migrations_dir/config.py` is present, its adapter hooks handle connections, version tracking, and SQL execution (sync or async).
     """
     if verbose: setup_logging(True)
-    migrations_dir = Path(migrations_dir)
-    backend = _load_user_backend(migrations_dir)
-    if backend is not None:
-        _logger.debug(f"db_exists={_debug_db_exists(db_path)}")
-        return bool(_run_async_blocking(_run_migrations_with_backend_async(db_path, migrations_dir, backend, verbose)))
+    directory = Path(migrations_dir)
+    backend = _load_user_backend(directory)
+    if backend is None: return _run_sqlite(Path(db_path), directory)
+    return _run_async_blocking(_run_backend(db_path, directory, backend))
 
-    db_path = Path(db_path)
+
+def _run_sqlite(db_path: Path, migrations_dir: Path) -> bool:
     _logger.debug(f"mode=sqlite db={db_path} migrations_dir={migrations_dir}")
-    stats = {"applied": 0, "failed": 0}
-
-    db_exists = db_path.exists()
-    _logger.debug(f"db_exists={db_exists}")
-    if not db_exists:
-        print(f"Error: Database file does not exist: {db_path}", file=stderr)
+    try: current = get_db_version(db_path)
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=stderr)
         print("The database file must exist before running migrations.", file=stderr)
         return False
-
-    try: create_db(db_path)
     except sqlite3.Error:
         print(f"""Error: Cannot migrate the db at {db_path}.
 
@@ -75,30 +70,16 @@ This is because it is not managed by fastmigrate. Please do one of the following
 https://answerdotai.github.io/fastmigrate/enrolling.html""", file=stderr)
         return False
 
-    current_version = get_db_version(db_path)
-    _logger.debug(f"current_version={current_version}")
-    migration_scripts = get_migration_scripts(migrations_dir)
-    _logger.debug(f"migration_versions={sorted(migration_scripts)}")
-
-    pending_migrations = {v: p for v, p in migration_scripts.items() if v > current_version}
-    _logger.debug(f"pending_versions={sorted(pending_migrations)}")
-    if not pending_migrations:
-        _logger.debug(f"result=up_to_date current_version={current_version}")
-        return True
-
-    sorted_versions = sorted(pending_migrations.keys())
-    for version in sorted_versions:
-        script_path = pending_migrations[version]
-        _logger.debug(f"apply version={version} script={script_path.name}")
-        if not _execute_migration_script(db_path, script_path):
-            stats["failed"] += 1
-            print(f"Migration failed: {script_path}\n  • {stats['applied']} migrations applied\n  • {stats['failed']} migrations failed", file=stderr)
-            return False
-        stats["applied"] += 1
+    scripts = get_migration_scripts(migrations_dir)
+    for applied, (version, path) in enumerate(_pending(scripts, current)):
+        if path.suffix == ".sql":
+            try:
+                with _existing_db(db_path) as conn: conn.executescript(path.read_text())
+            except sqlite3.Error as e:
+                print(f"Error executing SQL script {path}:\n  {e}", file=stderr)
+                return _failed(path, applied)
+        elif not _external(db_path, path): return _failed(path, applied)
         _set_db_version(db_path, version)
-        _logger.debug(f"updated_version={version}")
-
-    _logger.debug(f"result=success applied={stats['applied']} final_version={sorted_versions[-1]}")
     return True
 
 
@@ -109,14 +90,13 @@ async def arun_migrations(
 ) -> bool: # `True` when all pending migrations succeed, `False` otherwise
     """Awaitable form of `run_migrations` for async applications.
 
-    Custom backend hooks execute on the calling event loop; default SQLite migrations run `run_migrations` in a worker thread via `asyncio.to_thread`.
+    Custom backend hooks execute on the calling event loop. SQLite migrations run in a worker thread.
     """
     if verbose: setup_logging(True)
-    migrations_dir = Path(migrations_dir)
-    backend = _load_user_backend(migrations_dir)
-    if backend is None: return await asyncio.to_thread(run_migrations, db_path, migrations_dir)
-    _logger.debug(f"db_exists={_debug_db_exists(db_path)}")
-    return bool(await _run_migrations_with_backend_async(db_path, migrations_dir, backend, verbose))
+    directory = Path(migrations_dir)
+    backend = _load_user_backend(directory)
+    if backend is None: return await asyncio.to_thread(_run_sqlite, Path(db_path), directory)
+    return await _run_backend(db_path, directory, backend)
 
 
 def setup_logging(
@@ -142,8 +122,6 @@ def create_db(
     db_path = Path(db_path)
     if not db_path.exists():
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(db_path)
-        conn.close()
         _ensure_meta_table(db_path)
         return 0
     return get_db_version(db_path)
@@ -153,18 +131,15 @@ def get_db_version(
     db_path: Path, # Path to a versioned SQLite database file
 ) -> int: # Current integer version from `_meta`
     "Read the current migration version from `db_path`'s `_meta` table."
-    db_path = Path(db_path)
-    if not db_path.exists(): raise FileNotFoundError(f"Database file does not exist: {db_path}")
-    conn = None
-    try:
-        conn = sqlite3.connect(db_path)
-        result = conn.execute("SELECT version FROM _meta WHERE id = 1").fetchone()
-        if result is None: raise sqlite3.Error("No version found in _meta table")
-        return int(result[0])
-    except sqlite3.OperationalError: raise sqlite3.Error("_meta table does not exist")
-    except sqlite3.Error as e: raise sqlite3.Error(f"Failed to get database version: {e}")
-    finally:
-        if conn: conn.close()
+    with _existing_db(db_path) as conn:
+        row = conn.execute("SELECT version FROM _meta WHERE id = 1").fetchone()
+        if row is None: raise sqlite3.Error("No version found in _meta table")
+        return int(row[0])
+
+
+def _existing_db(db_path: Path) -> closing[sqlite3.Connection]:
+    if not Path(db_path).exists(): raise FileNotFoundError(f"Database file does not exist: {db_path}")
+    return closing(sqlite3.connect(db_path))
 
 
 def create_db_backup(
@@ -180,46 +155,28 @@ def create_db_backup(
         return None
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     backup_path = Path(f"{db_path}.{timestamp}.backup")
-    if backup_path.exists():
-        print(f"Error: Backup file already exists: {backup_path}", file=stderr)
+    try: backup_path.touch(exist_ok=False)
+    except OSError as e:
+        print(f"Cannot create backup {backup_path}: {e}", file=stderr)
         return None
-    conn = None
-    backup_conn = None
     try:
-        conn = sqlite3.connect(db_path)
-        backup_conn = sqlite3.connect(backup_path)
-        with backup_conn: conn.backup(backup_conn)
-        if not backup_path.exists(): raise Exception("Backup file was not created")
-        print(f"Database backup created: {backup_path}")
-        return backup_path
-    except Exception as e:
+        with closing(sqlite3.connect(db_path)) as src, closing(sqlite3.connect(backup_path)) as dest:
+            src.backup(dest)
+    except sqlite3.Error as e:
         print(f"Error during backup: {e}")
-        if backup_path.exists():
-            try:
-                backup_path.unlink()
-                print(f"Removed incomplete backup file: {backup_path}")
-            except OSError as remove_err: print(f"Error removing incomplete backup file: {remove_err}", file=stderr)
+        backup_path.unlink(missing_ok=True)
         return None
-    finally:
-        if conn: conn.close()
-        if backup_conn: backup_conn.close()
+    print(f"Database backup created: {backup_path}")
+    return backup_path
 
 
 def get_db_schema(
     db_path: Path, # Path to the SQLite database file
 ) -> str: # SQL `CREATE` statements with `IF NOT EXISTS` added to tables and indexes
-    "Dump the SQLite schema of `db_path` (tables, indexes, triggers, and views) via `apsw`."
-    db_path = Path(db_path)
-    if not db_path.exists(): raise FileNotFoundError(f"Database does not exist: {db_path}")
-    from apsw import Connection
-    from apsw.shell import Shell
-    conn = Connection(str(db_path))
-    out = StringIO()
-    Shell(stdout=out, db=conn).process_command(".schema")
-    sql = out.getvalue()
-    if "CREATE TABLE" in sql: sql = sql.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS")
-    if "CREATE INDEX" in sql: sql = sql.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS")
-    return sql
+    "Return one statement per schema object, preserving SQL literals and trigger bodies."
+    sql = "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' ORDER BY rowid"
+    with _existing_db(db_path) as conn:
+        return ''.join(re.sub(r'^CREATE (TABLE|(?:UNIQUE )?INDEX) ', r'CREATE \1 IF NOT EXISTS ', stmt) + ';\n' for stmt, in conn.execute(sql))
 
 
 """## Migration discovery and helpers
@@ -273,31 +230,9 @@ def create_database_backup(
     return create_db_backup(db_path)
 
 
-def _debug_db_exists(db: Any) -> bool | str:
-    "Best-effort DB presence check for debug logs."
-    if isinstance(db, Path): return db.exists()
-    if isinstance(db, str):
-        s = db.strip()
-        if "://" in s or s == ":memory:": return "unknown"
-        return Path(s).exists()
-    return "unknown"
 
 
-@dataclass(frozen=True)
-class _UserBackend:
-    "Backend adapter loaded from `migrations/config.py`."
-    module: ModuleType
-    get_connection: Callable[[Any], Any]
-    ensure_meta_table: Callable[[Any], Any]
-    get_version: Callable[[Any], Any]
-    set_version: Callable[[Any, int], Any]
-    execute_sql: Callable[[Any, str], Any]
-    close_connection: Optional[Callable] = None
-
-
-def _load_user_backend(migrations_dir: Path) -> Optional[_UserBackend]:
-    "Load a user backend adapter from `migrations_dir/config.py` if present."
-    migrations_dir = Path(migrations_dir)
+def _load_user_backend(migrations_dir: Path) -> ModuleType | None:
     assert migrations_dir.exists()
     config_path = migrations_dir / "config.py"
     if not config_path.exists(): return None
@@ -314,12 +249,10 @@ def _load_user_backend(migrations_dir: Path) -> Optional[_UserBackend]:
     missing = [name for name in required if not hasattr(module, name)]
     if missing: raise AttributeError(f"config.py is missing required function(s): {', '.join(missing)}")
 
-    backend = _UserBackend(module=module, **{k: getattr(module, k) for k in required}, close_connection=getattr(module, "close_connection", None))
+    if getattr(module, "close_connection", None) is not None: required.append("close_connection")
     for name in required:
-        if not callable(getattr(backend, name)): raise TypeError(f"config.py function '{name}' is not callable")
-    if backend.close_connection is not None and not callable(backend.close_connection):
-        raise TypeError("config.py function 'close_connection' is not callable")
-    return backend
+        if not callable(getattr(module, name)): raise TypeError(f"config.py function '{name}' is not callable")
+    return module
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -328,143 +261,66 @@ async def _maybe_await(value: Any) -> Any:
     return value
 
 
-def _run_async_blocking(coro: Awaitable[Any]) -> Any:
-    "Run an async coroutine from sync code, using a dedicated thread if an event loop is already running."
+def _run_async_blocking(coro: Coroutine[Any, Any, bool]) -> bool:
     try: asyncio.get_running_loop()
     except RuntimeError: return asyncio.run(coro)
-    result_box = {}
-    err_box = {}
-    def _runner() -> None:
-        try: result_box["result"] = asyncio.run(coro)
-        except BaseException as e: err_box["err"] = e
-    t = threading.Thread(target=_runner, daemon=True)
-    t.start()
-    t.join()
-    if "err" in err_box: raise err_box["err"]
-    return result_box.get("result")
+    with ThreadPoolExecutor(1) as executor: return executor.submit(asyncio.run, coro).result()
 
 
 def _ensure_meta_table(db_path: Path) -> None:
-    "Create the single-row `_meta` table in `db_path` if it does not exist."
-    db_path = Path(db_path)
-    if not db_path.exists(): raise FileNotFoundError(f"Database file does not exist: {db_path}")
-    conn = None
-    try:
-        conn = sqlite3.connect(db_path)
-        row = conn.execute("SELECT name, sql FROM sqlite_master WHERE type='table' AND name='_meta'").fetchone()
-        if row is None:
-            try:
-                with conn:
-                    conn.execute("CREATE TABLE _meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)")
-                    conn.execute("INSERT INTO _meta (id, version) VALUES (1, 0)")
-            except sqlite3.Error as e: raise sqlite3.Error(f"Failed to create _meta table: {e}")
-    except sqlite3.Error as e: raise sqlite3.Error(f"Failed to access database: {e}")
-    finally:
-        if conn: conn.close()
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        if not conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='_meta'").fetchone():
+            conn.execute("CREATE TABLE _meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL DEFAULT 0)")
+            conn.execute("INSERT INTO _meta (id, version) VALUES (1, 0)")
 
 
 def _set_db_version(db_path: Path, version: int) -> None:
-    "Set the `_meta` version row in `db_path`."
-    db_path = Path(db_path)
-    if not db_path.exists(): raise FileNotFoundError(f"Database file does not exist: {db_path}")
-    conn = None
-    try:
-        conn = sqlite3.connect(db_path)
-        with conn: conn.execute("INSERT OR REPLACE INTO _meta (id, version) VALUES (1, ?)", (version,))
-    except sqlite3.Error as e: raise sqlite3.Error(f"Failed to set database version: {e}")
-    finally:
-        if conn: conn.close()
+    with _existing_db(db_path) as conn, conn:
+        conn.execute("INSERT OR REPLACE INTO _meta (id, version) VALUES (1, ?)", (version,))
 
 
-def _execute_sql_script(db_path: Path, script_path: Path) -> bool:
-    "Execute a `.sql` migration script against SQLite `db_path`."
-    conn = None
-    try:
-        conn = sqlite3.connect(Path(db_path))
-        conn.executescript(Path(script_path).read_text())
-        return True
-    except sqlite3.Error as e:
-        print(f"Error executing SQL script {script_path}:\n  {e}", file=stderr)
-        return False
-    finally:
-        if conn: conn.close()
-
-
-def _execute_python_script(db: Any, script_path: Path) -> bool:
-    "Invoke a `.py` migration script as `python <script_path> <db>`."
-    try:
-        subprocess.run([sys.executable, Path(script_path), str(db)], capture_output=True, check=True)
-        return True
-    except subprocess.CalledProcessError as e:
-        print(f"Error executing Python script {script_path}:", file=stderr)
-        sys.stderr.write(e.stderr.decode())
-        print("", file=stderr)
-        return False
-
-
-def _execute_shell_script(db: Any, script_path: Path) -> bool:
-    "Invoke a `.sh` migration script as `sh <script_path> <db>`."
-    try:
-        subprocess.run(["sh", Path(script_path), str(db)], capture_output=True, check=True)
-        return True
-    except subprocess.CalledProcessError as e:
-        print(f"Error executing shell script {script_path}:", file=stderr)
-        sys.stderr.write(e.stderr.decode())
-        print("", file=stderr)
-        return False
-
-
-def _execute_migration_script(db_path: Path, script_path: Path) -> bool:
-    "Execute a SQLite migration script based on its extension (`.sql`, `.py`, or `.sh`)."
-    ext = os.path.splitext(script_path)[1].lower()
-    if ext == ".sql": return _execute_sql_script(db_path, script_path)
-    if ext == ".py": return _execute_python_script(db_path, script_path)
-    if ext == ".sh": return _execute_shell_script(db_path, script_path)
-    print(f"Unsupported script type: {script_path}", file=stderr)
+def _external(db: Any, path: Path) -> bool:
+    cmd, name = (sys.executable, "Python") if path.suffix == ".py" else ("sh", "shell")
+    result = subprocess.run([cmd, path, str(db)], capture_output=True)
+    if not result.returncode: return True
+    print(f"Error executing {name} script {path}:\n{result.stderr.decode(errors='replace')}", file=stderr)
     return False
 
 
-async def _run_migrations_with_backend_async(db: Any, migrations_dir: Path, backend: _UserBackend, verbose: bool = False) -> bool:
-    "Run migrations using a user-provided backend adapter inside one event loop."
-    migrations_dir = Path(migrations_dir)
+def _pending(scripts: dict[int, Path], current: int) -> Iterator[tuple[int, Path]]:
+    versions = sorted(scripts)
+    pending = [v for v in versions if v > current]
+    _logger.debug(f"current_version={current} migration_versions={versions} pending_versions={pending}")
+    for version in pending:
+        path = scripts[version]
+        _logger.debug(f"apply version={version} script={path.name}")
+        yield version, path
+        _logger.debug(f"updated_version={version}")
+    if pending: _logger.debug(f"result=success applied={len(pending)} final_version={pending[-1]}")
+    else: _logger.debug(f"result=up_to_date current_version={current}")
+
+
+def _failed(path: Path, applied: int) -> bool:
+    print(f"Migration failed: {path}\n  • {applied} migrations applied\n  • 1 migrations failed", file=stderr)
+    return False
+
+
+async def _run_backend(db: Any, migrations_dir: Path, backend: ModuleType) -> bool:
     _logger.debug(f"mode=custom_backend migrations_dir={migrations_dir}")
-    stats = {"applied": 0, "failed": 0}
-    try: migration_scripts = get_migration_scripts(migrations_dir)
+    try: scripts = get_migration_scripts(migrations_dir)
     except ValueError as e:
         print(f"Error: {e}", file=stderr)
         return False
-    _logger.debug(f"migration_versions={sorted(migration_scripts)}")
     conn = await _maybe_await(backend.get_connection(db))
     try:
         await _maybe_await(backend.ensure_meta_table(conn))
-        current_version = int(await _maybe_await(backend.get_version(conn)))
-        _logger.debug(f"current_version={current_version}")
-        pending_migrations = {v: p for v, p in migration_scripts.items() if v > current_version}
-        _logger.debug(f"pending_versions={sorted(pending_migrations)}")
-        if not pending_migrations:
-            _logger.debug(f"result=up_to_date current_version={current_version}")
-            return True
-        sorted_versions = sorted(pending_migrations.keys())
-        for version in sorted_versions:
-            script_path = Path(pending_migrations[version])
-            _logger.debug(f"apply version={version} script={script_path.name}")
-            ext = os.path.splitext(script_path.name)[1].lower()
-            if ext == ".sql":
-                result = await _maybe_await(backend.execute_sql(conn, script_path.read_text()))
-                success = True if result is None else bool(result)
-            elif ext == ".py": success = _execute_python_script(db, script_path)
-            elif ext == ".sh": success = _execute_shell_script(db, script_path)
-            else:
-                print(f"Unsupported script type: {script_path}", file=stderr)
-                success = False
-            if not success:
-                stats["failed"] += 1
-                print(f"Migration failed: {script_path}\n  • {stats['applied']} migrations applied\n  • {stats['failed']} migrations failed", file=stderr)
-                return False
-            stats["applied"] += 1
-            await _maybe_await(backend.set_version(conn, int(version)))
-            _logger.debug(f"updated_version={version}")
-        _logger.debug(f"result=success applied={stats['applied']} final_version={sorted_versions[-1]}")
+        current = int(await _maybe_await(backend.get_version(conn)))
+        for applied, (version, path) in enumerate(_pending(scripts, current)):
+            if path.suffix == ".sql":
+                result = await _maybe_await(backend.execute_sql(conn, path.read_text()))
+                if result is not None and not result: return _failed(path, applied)
+            elif not _external(db, path): return _failed(path, applied)
+            await _maybe_await(backend.set_version(conn, version))
         return True
     finally:
-        if backend.close_connection is not None: await _maybe_await(backend.close_connection(conn))
+        if close := getattr(backend, "close_connection", None): await _maybe_await(close(conn))
