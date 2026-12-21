@@ -2,6 +2,17 @@
 
 <!-- do not remove -->
 
+## 0.5.4
+
+### New Features
+
+- Use star re-exports in __init__.py, adopt setup-uv in CI, and migrate docs to fastship ([#30](https://github.com/AnswerDotAI/fastmigrate/pull/30)), thanks to [@jph00](https://github.com/jph00)
+
+### Bug Fixes
+
+- Preserve SQL literals during schema enrollment ([#31](https://github.com/AnswerDotAI/fastmigrate/pull/31)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.5.3
 
 ### New Features
