@@ -34,14 +34,12 @@ setup_logging(verbose=True)
 
 # Apply any pending migrations
 if not run_migrations(db_path, migrations_dir):
-    print("Database migration failed!")
+    raise RuntimeError("Database migration failed!")
 ```
 
 `arun_migrations` is the awaitable form of `run_migrations` for async applications. It runs a custom backend's hooks on the calling event loop, and runs the SQLite path in a worker thread.
 
-This will create a db if needed. Then, fastmigrate will detect every validly-named migration script in the migrations directory, select the ones with version numbers greater than the current db version number, and run the migration in alphabetical order, updating the db's version number as it proceeds, stopping if any migration fails.
-
-This will guarantee that all subsequent code will encounter a database at the schema version defined by your highest-numbered migration script. So when you deploy updates to your app, those updates should include any new migration scripts along with modifications to code, which should now expect the new db schema.
+Both runners reject duplicate script versions with `ValueError` before opening the database. They run pending scripts in ascending version order and record each version only after its script succeeds. A script failure stops the run. Check the return value before starting application code that requires the new schema.
 
 If you get the idea and are just looking for a reminder about a reasonable workflow for safely adding a new migration please see this note on [safely adding migrations](./adding_migrations.md)
 
