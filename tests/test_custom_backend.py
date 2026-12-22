@@ -43,6 +43,8 @@ with sqlite3.connect(sys.argv[1]) as conn: conn.execute("INSERT INTO users VALUE
     assert run_migrations(db, migrations)
     assert query(db, 'SELECT version FROM _meta') == [(3,)]
     assert query(db, 'SELECT id, name FROM users ORDER BY id') == [(1, 'alice'), (2, 'bob')]
+    (migrations/'0003-duplicate.sql').write_text('SELECT 1;')
+    with pytest.raises(ValueError, match='Duplicate migration version'): run_migrations(db, migrations)
 
 
 def test_duckdb_async_backend(tmp_path):

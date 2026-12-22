@@ -4,7 +4,7 @@ r"""Core migration runner, SQLite versioning helpers, and custom backend adapter
 
 If a `config.py` file exists at the root of `migrations_dir`, `run_migrations` and `arun_migrations` use it as a backend adapter (`get_connection`, `ensure_meta_table`, `get_version`, `set_version`, `execute_sql`, optional `close_connection`) against any database without assuming SQLite or filesystem paths. Any adapter hook may be sync or async.
 
-Database helpers raise `FileNotFoundError` when a SQLite file is missing and `sqlite3.Error` when a database is unversioned or unreadable; `get_migration_scripts` raises `ValueError` on duplicate version numbers; custom backend loading raises `ImportError`, `AttributeError`, or `TypeError` for invalid `config.py` adapters.
+Database helpers raise `FileNotFoundError` when a SQLite file is missing and `sqlite3.Error` when a database is unversioned or unreadable; `get_migration_scripts` and both runners raise `ValueError` on duplicate version numbers; custom backend loading raises `ImportError`, `AttributeError`, or `TypeError` for invalid `config.py` adapters.
 """
 # - order: 1
 # - title: Core migration API
@@ -13,10 +13,11 @@ import asyncio, hashlib, importlib.util, inspect, logging, re, sqlite3, subproce
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from sys import stderr
 from types import ModuleType
-from typing import Any, Coroutine, Iterator, Dict, Optional
+from typing import Any, Callable, Coroutine, Dict, Optional
 
 __all__ = [
     "run_migrations", "arun_migrations", "setup_logging",
@@ -44,43 +45,9 @@ def run_migrations(
 
     In default SQLite mode, `db_path` must already exist and be versioned (via `create_db` or `fastmigrate_enroll_db`). When `migrations_dir/config.py` is present, its adapter hooks handle connections, version tracking, and SQL execution (sync or async).
     """
-    if verbose: setup_logging(True)
-    directory = Path(migrations_dir)
-    backend = _load_user_backend(directory)
-    if backend is None: return _run_sqlite(Path(db_path), directory)
-    return _run_async_blocking(_run_backend(db_path, directory, backend))
-
-
-def _run_sqlite(db_path: Path, migrations_dir: Path) -> bool:
-    _logger.debug(f"mode=sqlite db={db_path} migrations_dir={migrations_dir}")
-    try: current = get_db_version(db_path)
-    except FileNotFoundError as e:
-        print(f"Error: {e}", file=stderr)
-        print("The database file must exist before running migrations.", file=stderr)
-        return False
-    except sqlite3.Error:
-        print(f"""Error: Cannot migrate the db at {db_path}.
-
-This is because it is not managed by fastmigrate. Please do one of the following:
-
-1. Create a new, managed db using `fastmigrate.create_db()` or
-`fastmigrate_create_db`
-
-2. Enroll your existing database, as described in
-https://answerdotai.github.io/fastmigrate/enrolling.html""", file=stderr)
-        return False
-
-    scripts = get_migration_scripts(migrations_dir)
-    for applied, (version, path) in enumerate(_pending(scripts, current)):
-        if path.suffix == ".sql":
-            try:
-                with _existing_db(db_path) as conn: conn.executescript(path.read_text())
-            except sqlite3.Error as e:
-                print(f"Error executing SQL script {path}:\n  {e}", file=stderr)
-                return _failed(path, applied)
-        elif not _external(db_path, path): return _failed(path, applied)
-        _set_db_version(db_path, version)
-    return True
+    scripts, backend = _plan(migrations_dir, verbose)
+    if backend is None: return _run_sqlite(Path(db_path), scripts)
+    return _run_async_blocking(_run_backend(db_path, scripts, backend))
 
 
 async def arun_migrations(
@@ -92,11 +59,9 @@ async def arun_migrations(
 
     Custom backend hooks execute on the calling event loop. SQLite migrations run in a worker thread.
     """
-    if verbose: setup_logging(True)
-    directory = Path(migrations_dir)
-    backend = _load_user_backend(directory)
-    if backend is None: return await asyncio.to_thread(_run_sqlite, Path(db_path), directory)
-    return await _run_backend(db_path, directory, backend)
+    scripts, backend = _plan(migrations_dir, verbose)
+    if backend is None: return await asyncio.to_thread(_run_sqlite, Path(db_path), scripts)
+    return await _run_backend(db_path, scripts, backend)
 
 
 def setup_logging(
@@ -279,6 +244,44 @@ def _set_db_version(db_path: Path, version: int) -> None:
         conn.execute("INSERT OR REPLACE INTO _meta (id, version) VALUES (1, ?)", (version,))
 
 
+def _plan(migrations_dir: Path, verbose: bool) -> tuple[dict[int, Path], ModuleType | None]:
+    if verbose: setup_logging(True)
+    directory = Path(migrations_dir)
+    scripts = get_migration_scripts(directory)
+    backend = _load_user_backend(directory)
+    _logger.debug("mode=%s migrations_dir=%s", "custom_backend" if backend else "sqlite", directory)
+    return scripts, backend
+
+
+def _run_sqlite(db_path: Path, scripts: dict[int, Path]) -> bool:
+    try: current = get_db_version(db_path)
+    except FileNotFoundError as e:
+        print(f"Error: {e}", file=stderr)
+        print("The database file must exist before running migrations.", file=stderr)
+        return False
+    except sqlite3.Error:
+        print(f"""Error: Cannot migrate the db at {db_path}.
+
+This is because it is not managed by fastmigrate. Please do one of the following:
+
+1. Create a new, managed db using `fastmigrate.create_db()` or
+`fastmigrate_create_db`
+
+2. Enroll your existing database, as described in
+https://answerdotai.github.io/fastmigrate/enrolling.html""", file=stderr)
+        return False
+
+    def execute_sql(path: Path) -> bool:
+        try:
+            with _existing_db(db_path) as conn: conn.executescript(path.read_text())
+            return True
+        except sqlite3.Error as e:
+            print(f"Error executing SQL script {path}:\n  {e}", file=stderr)
+            return False
+
+    return _run_async_blocking(_apply(db_path, scripts, current, execute_sql, partial(_set_db_version, db_path)))
+
+
 def _external(db: Any, path: Path) -> bool:
     cmd, name = (sys.executable, "Python") if path.suffix == ".py" else ("sh", "shell")
     result = subprocess.run([cmd, path, str(db)], capture_output=True)
@@ -287,40 +290,30 @@ def _external(db: Any, path: Path) -> bool:
     return False
 
 
-def _pending(scripts: dict[int, Path], current: int) -> Iterator[tuple[int, Path]]:
+async def _apply(db: Any, scripts: dict[int, Path], current: int, execute_sql: Callable[[Path], Any], set_version: Callable[[int], Any]) -> bool:
     versions = sorted(scripts)
     pending = [v for v in versions if v > current]
     _logger.debug(f"current_version={current} migration_versions={versions} pending_versions={pending}")
-    for version in pending:
+    for applied, version in enumerate(pending):
         path = scripts[version]
         _logger.debug(f"apply version={version} script={path.name}")
-        yield version, path
+        if path.suffix == ".sql": result = await _maybe_await(execute_sql(path))
+        else: result = _external(db, path)
+        if result is not None and not result:
+            print(f"Migration failed: {path}\n  • {applied} migrations applied\n  • 1 migrations failed", file=stderr)
+            return False
+        await _maybe_await(set_version(version))
         _logger.debug(f"updated_version={version}")
     if pending: _logger.debug(f"result=success applied={len(pending)} final_version={pending[-1]}")
     else: _logger.debug(f"result=up_to_date current_version={current}")
+    return True
 
 
-def _failed(path: Path, applied: int) -> bool:
-    print(f"Migration failed: {path}\n  • {applied} migrations applied\n  • 1 migrations failed", file=stderr)
-    return False
-
-
-async def _run_backend(db: Any, migrations_dir: Path, backend: ModuleType) -> bool:
-    _logger.debug(f"mode=custom_backend migrations_dir={migrations_dir}")
-    try: scripts = get_migration_scripts(migrations_dir)
-    except ValueError as e:
-        print(f"Error: {e}", file=stderr)
-        return False
+async def _run_backend(db: Any, scripts: dict[int, Path], backend: ModuleType) -> bool:
     conn = await _maybe_await(backend.get_connection(db))
     try:
         await _maybe_await(backend.ensure_meta_table(conn))
         current = int(await _maybe_await(backend.get_version(conn)))
-        for applied, (version, path) in enumerate(_pending(scripts, current)):
-            if path.suffix == ".sql":
-                result = await _maybe_await(backend.execute_sql(conn, path.read_text()))
-                if result is not None and not result: return _failed(path, applied)
-            elif not _external(db, path): return _failed(path, applied)
-            await _maybe_await(backend.set_version(conn, version))
-        return True
+        return await _apply(db, scripts, current, lambda path: backend.execute_sql(conn, path.read_text()), partial(backend.set_version, conn))
     finally:
         if close := getattr(backend, "close_connection", None): await _maybe_await(close(conn))

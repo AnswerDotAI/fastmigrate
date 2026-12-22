@@ -1,11 +1,11 @@
 "Real migration journeys, from database enrollment through failure and recovery."
 
-import shlex, sqlite3, subprocess, sys
+import asyncio, shlex, sqlite3, subprocess, sys
 from contextlib import closing
 
 import pytest
 
-from fastmigrate.core import create_db, get_db_version, get_migration_scripts, run_migrations
+from fastmigrate.core import arun_migrations, create_db, get_db_version, run_migrations
 
 
 def query(db, sql):
@@ -63,7 +63,7 @@ with sqlite3.connect(sys.argv[1]) as conn: conn.execute('INSERT INTO events (ver
     assert get_db_version(db) == 10
     assert query(db, 'SELECT version FROM events ORDER BY id') == [(1,), (3,), (10,), (15,)]
     (migrations/'0015-failing.sql').write_text("UPDATE events SET note='recovered' WHERE version=15;")
-    assert run_migrations(db, migrations)
+    assert asyncio.run(arun_migrations(db, migrations))
     assert create_db(db) == 20
     assert query(db, 'SELECT version FROM events ORDER BY id') == [(1,), (3,), (10,), (15,), (20,)]
     assert query(db, 'SELECT note FROM events WHERE version=15') == [('recovered',)]
@@ -120,6 +120,6 @@ def test_enrollment_backup_and_config_precedence(tmp_path):
 
 
 def test_duplicate_versions_rejected(migration_project):
-    _, migrations = migration_project
+    db, migrations = migration_project
     write_migrations(migrations, {'0001-first.sql': '', '0001-second.py': ''})
-    with pytest.raises(ValueError, match='Duplicate migration version'): get_migration_scripts(migrations)
+    with pytest.raises(ValueError, match='Duplicate migration version'): run_migrations(db, migrations)
