@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.5.5
+
+### Bug Fixes
+
+- Reject duplicate migration versions before opening the database ([#32](https://github.com/AnswerDotAI/fastmigrate/pull/32)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.5.4
 
 ### New Features
