@@ -91,12 +91,10 @@ def check_version(
     "Print the installed `fastmigrate` version and the database's current migration version (`fastmigrate_check_version`)."
     db_path = _options(check_version, **locals()).db
     print(f"FastMigrate version: {version('fastmigrate')}")
-    if not db_path.exists():
-        print(f"Database file does not exist: {db_path}")
+    try: print(f"Database version: {core.get_db_version(db_path)}")
+    except FileNotFoundError as e:
+        print(e)
         sys.exit(1)
-    try:
-        db_version = core.get_db_version(db_path)
-        print(f"Database version: {db_version}")
     except sqlite3.Error: print("Database is unversioned (no _meta table)")
 
 

@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-from fastmigrate.core import arun_migrations, create_db, get_db_version, run_migrations
+from fastmigrate import recreate_table, arun_migrations, create_db, get_db_version, run_migrations
 
 
 def query(db, sql):
@@ -28,6 +28,17 @@ def migration_project(tmp_path):
     migrations.mkdir()
     return db, migrations
 
+
+def test_recreate_table(tmp_path):
+    db = tmp_path/'family.db'
+    query(db, 'CREATE TABLE parent(id INTEGER PRIMARY KEY)')
+    query(db, 'CREATE TABLE child(pid REFERENCES parent(id) ON DELETE CASCADE)')
+    query(db, 'INSERT INTO parent VALUES(1)')
+    query(db, 'INSERT INTO child VALUES(1)')
+    recreate_table(db, 'parent', 'id INTEGER PRIMARY KEY, label TEXT')
+    assert query(db, 'SELECT pid FROM child') == [(1,)]
+    with pytest.raises(sqlite3.IntegrityError): recreate_table(db, 'child', 'pid REFERENCES parent(id), other DEFAULT 2 REFERENCES parent(id)')
+    assert query(db, 'SELECT * FROM child') == [(1,)]
 
 def test_migration_journey(migration_project):
     db, migrations = migration_project

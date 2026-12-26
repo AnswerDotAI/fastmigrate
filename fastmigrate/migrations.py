@@ -1,12 +1,10 @@
-"""SQLite table-recreation helpers for schema changes beyond `ALTER TABLE`.
-
-Requires `apswutils`. Use `recreate_table` inside Python migration scripts when changing column constraints, types, or defaults that SQLite's `ALTER TABLE` or `Table.transform()` cannot express directly.
-"""
+"""Recreate SQLite tables when ALTER TABLE cannot express a migration."""
 # - order: 2
 # - title: Table migration helpers
 
+import sqlite3
 from pathlib import Path
-from apswutils import Database  # type: ignore
+from .core import _existing_db
 
 __all__ = ["recreate_table"]
 
@@ -16,29 +14,20 @@ def recreate_table(
     table_name: str,     # Name of the table to recreate
     new_column_defs: str,# Comma-separated SQLite column definitions (and optional table constraints)
 ) -> None:
-    """Update a SQLite table by recreating it with `new_column_defs` and copying existing rows.
+    """Rebuild a table in one transaction. Include all existing columns in `new_column_defs`.
 
-    Implements SQLite's 12-step table-recreation pattern inside a transaction with foreign-key checks toggled around the swap and verified via `PRAGMA foreign_key_check`. `new_column_defs` must include at least all existing columns in `table_name`.
+    Rows referencing the table survive the swap, even with `ON DELETE CASCADE`.
+    Foreign-key violations roll the transaction back.
     """
-    db = Database(db_path)
-    table = db[table_name]
-    col_names = ",".join(c.name for c in table.columns)
-    stmt = f"""BEGIN TRANSACTION;
-PRAGMA foreign_keys=OFF;
-
-CREATE TABLE {table.name}_new (
-{new_column_defs}
-);
-
-INSERT INTO {table.name}_new ({col_names})
-    SELECT {col_names}
-    FROM {table.name};
-
-DROP TABLE {table.name};
-
-ALTER TABLE {table.name}_new RENAME TO {table.name};
-
-PRAGMA foreign_key_check;
-COMMIT;
-PRAGMA foreign_keys=ON;"""
-    db.execute(stmt)
+    def quote(name): return '"' + name.replace('"', '""') + '"'
+    old, new = quote(table_name), quote(table_name + '_new')
+    with _existing_db(db_path) as db, db:
+        db.execute('PRAGMA foreign_keys=OFF')
+        db.execute('BEGIN')
+        cols = ', '.join(quote(c) for c, in db.execute('SELECT name FROM pragma_table_info(?)', (table_name,)))
+        db.execute(f'CREATE TABLE {new} ({new_column_defs})')
+        db.execute(f'INSERT INTO {new} ({cols}) SELECT {cols} FROM {old}')
+        db.execute(f'DROP TABLE {old}')
+        db.execute(f'ALTER TABLE {new} RENAME TO {old}')
+        if bad := db.execute('PRAGMA foreign_key_check').fetchone():
+            raise sqlite3.IntegrityError(f'Foreign key violation: {bad}')
