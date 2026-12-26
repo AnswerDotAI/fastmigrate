@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.5.6
+
+### Bug Fixes
+
+- Preserve referencing rows when recreating SQLite tables ([#33](https://github.com/AnswerDotAI/fastmigrate/pull/33)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.5.5
 
 ### Bug Fixes
